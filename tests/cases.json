@@ -1,0 +1,12 @@
+{
+  "hw_proto_round25": {
+    "arc": true,
+    "out": "tests/conformance/hw_proto_round25.out",
+    "src": "tests/conformance/hw_proto_round25.zan"
+  },
+  "nfc_smartcard_core": {
+    "arc": true,
+    "out": "tests/conformance/nfc_smartcard_core.out",
+    "src": "tests/conformance/nfc_smartcard_core.zan"
+  }
+}
