@@ -5,11 +5,22 @@ using Zan.Nfc;
 
 namespace Zan.Nfc.SmartCard;
 
+// 不可变 APDU 快照，用于跨线程安全提交指令。
+[ThreadSafe]
+internal class ApduCommandSnapshot {
+    public readonly byte[] RawBytes;
+
+    public ApduCommandSnapshot(ApduCommand command) {
+        this.RawBytes = command.ToBytes();
+    }
+}
+
 // 跨平台 PC/SC 智能卡与 NFC 读卡器高级客户端。
+[ThreadSafe]
 public class SmartCardReader : IDisposable {
-    private ISmartCardTransport transport;
+    private readonly ISmartCardTransport transport;
     private string readerName = "";
-    private bool disposed = false;
+    private AtomicInt disposed = new AtomicInt(0);
 
     public SmartCardReader(ISmartCardTransport transport = null) {
         this.transport = transport != null ? transport : new PlatformSmartCardTransport();
@@ -22,10 +33,10 @@ public class SmartCardReader : IDisposable {
 
     public string TransportName { get { return this.transport.TransportName(); } }
     public string ReaderName { get { return this.readerName; } }
-    public bool IsConnected { get { return !this.disposed && this.transport.IsConnected(); } }
+    public bool IsConnected { get { return this.disposed.Load() == 0 && this.transport.IsConnected(); } }
 
     public bool Connect(string readerName) {
-        if (this.disposed) { throw new NfcException(NfcError.NotConnected, "SmartCardReader has been disposed."); }
+        if (this.disposed.Load() != 0) { throw new NfcException(NfcError.NotConnected, "SmartCardReader has been disposed."); }
         bool ok = this.transport.Connect(readerName);
         if (ok) { this.readerName = readerName; }
         return ok;
@@ -35,6 +46,12 @@ public class SmartCardReader : IDisposable {
         this.EnsureConnected();
         if (command == null) { throw new NfcException(NfcError.InvalidArgument, "APDU command cannot be null."); }
         byte[] raw = this.transport.Transmit(command.ToBytes());
+        return ApduResponse.Parse(raw);
+    }
+
+    private ApduResponse TransmitRaw(byte[] rawCommand) {
+        this.EnsureConnected();
+        byte[] raw = this.transport.Transmit(rawCommand);
         return ApduResponse.Parse(raw);
     }
 
@@ -48,21 +65,22 @@ public class SmartCardReader : IDisposable {
     }
 
     public async ApduResponse TransmitAsync(ApduCommand command) {
-        return await Task.Run(() => this.Transmit(command));
+        if (command == null) { throw new NfcException(NfcError.InvalidArgument, "APDU command cannot be null."); }
+        ApduCommandSnapshot snap = new ApduCommandSnapshot(command);
+        return await Task.Run(() => this.TransmitRaw(snap.RawBytes));
     }
 
     public void Disconnect() {
-        if (!this.disposed) { this.transport.Disconnect(); }
+        if (this.disposed.Load() == 0) { this.transport.Disconnect(); }
     }
 
     public void Dispose() {
-        if (this.disposed) { return; }
-        this.disposed = true;
+        if (this.disposed.Exchange(1) != 0) { return; }
         this.transport.Disconnect();
     }
 
     private void EnsureConnected() {
-        if (this.disposed || !this.transport.IsConnected()) {
+        if (this.disposed.Load() != 0 || !this.transport.IsConnected()) {
             throw new NfcException(NfcError.NotConnected, "SmartCardReader is not connected.");
         }
     }
