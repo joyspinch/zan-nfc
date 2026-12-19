@@ -16,7 +16,7 @@ public class PlatformSmartCardTransport : ISmartCardTransport {
     public string TransportName() {
 #if MACOS
         return "macOS.PCSC";
-#elif LINUX
+#elif LINUX && !ANDROID && !OHOS
         return "Linux.PCSCLite";
 #elif WINDOWS
         return "Windows.WinSCard";
@@ -27,7 +27,7 @@ public class PlatformSmartCardTransport : ISmartCardTransport {
 
     public List<string> ListReaders() {
         List<string> readers = new List<string>();
-#if MACOS || LINUX || WINDOWS
+#if MACOS || (LINUX && !ANDROID && !OHOS) || WINDOWS
         nint lib = PlatformSmartCardTransport.LoadPcsc();
         if (lib == (nint)0) { return readers; }
         nint fnEst = Interop.Symbol(lib, "SCardEstablishContext");
@@ -78,7 +78,7 @@ public class PlatformSmartCardTransport : ISmartCardTransport {
         }
         lock (this.sync) {
             if (this.connected) { this.DisconnectLocked(); }
-#if MACOS || LINUX || WINDOWS
+#if MACOS || (LINUX && !ANDROID && !OHOS) || WINDOWS
             nint lib = PlatformSmartCardTransport.LoadPcsc();
             if (lib == (nint)0) { return false; }
             nint fnEst = Interop.Symbol(lib, "SCardEstablishContext");
@@ -135,7 +135,7 @@ public class PlatformSmartCardTransport : ISmartCardTransport {
                 throw new NfcException(NfcError.NotConnected, "Smart card reader is not connected.");
             }
             if (apduCommand == null || apduCommand.Length == 0) { return new byte[0]; }
-#if MACOS || LINUX || WINDOWS
+#if MACOS || (LINUX && !ANDROID && !OHOS) || WINDOWS
             nint lib = PlatformSmartCardTransport.LoadPcsc();
             if (lib == (nint)0) { return new byte[0]; }
             nint fnTx = Interop.Symbol(lib, "SCardTransmit");
@@ -173,7 +173,7 @@ public class PlatformSmartCardTransport : ISmartCardTransport {
 
     private void DisconnectLocked() {
         if (!this.connected) { return; }
-#if MACOS || LINUX || WINDOWS
+#if MACOS || (LINUX && !ANDROID && !OHOS) || WINDOWS
         nint lib = PlatformSmartCardTransport.LoadPcsc();
         if (lib != (nint)0) {
             nint fnDisc = Interop.Symbol(lib, "SCardDisconnect");
@@ -191,11 +191,11 @@ public class PlatformSmartCardTransport : ISmartCardTransport {
         this.connected = false;
     }
 
-#if MACOS || LINUX || WINDOWS
+#if MACOS || (LINUX && !ANDROID && !OHOS) || WINDOWS
     private static nint LoadPcsc() {
 #if MACOS
         return Interop.Load("/System/Library/Frameworks/PCSC.framework/PCSC");
-#elif LINUX
+#elif LINUX && !ANDROID && !OHOS
         return Interop.Load("libpcsclite.so.1");
 #else
         return Interop.Load("WinSCard.dll");
