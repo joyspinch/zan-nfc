@@ -55,7 +55,7 @@ public class PlatformSmartCardTransport : ISmartCardTransport {
                 int pos = 0;
                 while (pos < bufLen) {
                     if ((Marshal.ReadByte(buf + pos) & 255) == 0) { break; }
-                    string name = Marshal.PtrToStringUtf8(buf + pos);
+                    string? name = Marshal.PtrToStringUtf8(buf + pos);
                     if (name != null && name.Length > 0) {
                         readers.Add(name);
                         pos = pos + name.Length + 1;
