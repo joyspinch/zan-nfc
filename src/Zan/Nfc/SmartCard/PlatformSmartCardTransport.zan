@@ -36,21 +36,34 @@ public class PlatformSmartCardTransport : ISmartCardTransport {
         if (fnEst == (nint)0 || fnList == (nint)0) { return readers; }
 
         nint ctxOut = NativeMemory.Alloc(8);
-        Marshal.WriteIntPtr(ctxOut, (nint)0);
+        NativeMemory.Fill(ctxOut, 0, 8);
         // SCARD_SCOPE_SYSTEM = 2
         int rc = NativeMemory.InvokeWithCC<int>("c", fnEst, 2, (nint)0, (nint)0, ctxOut);
+#if MACOS
+        // macOS <PCSC/winscard.h>: sizeof(SCARDCONTEXT) == 4 (int32_t)
+        nint ctx = (nint)Marshal.ReadInt32(ctxOut);
+#else
         nint ctx = Marshal.ReadIntPtr(ctxOut);
+#endif
         NativeMemory.Free(ctxOut);
         if (rc != 0 || ctx == (nint)0) { return readers; }
 
         nint lenPtr = NativeMemory.Alloc(8);
-        Marshal.WriteInt32(lenPtr, 0);
+        NativeMemory.Fill(lenPtr, 0, 8);
+#if MACOS
+        int rcLen = NativeMemory.InvokeWithCC<int>("c", fnList, (int)ctx, (nint)0, (nint)0, lenPtr);
+#else
         int rcLen = NativeMemory.InvokeWithCC<int>("c", fnList, ctx, (nint)0, (nint)0, lenPtr);
+#endif
         int bufLen = Marshal.ReadInt32(lenPtr);
         if (rcLen == 0 && bufLen > 1 && bufLen < 65536) {
             nint buf = NativeMemory.Alloc(bufLen);
             NativeMemory.Fill(buf, 0, bufLen);
+#if MACOS
+            int rcRead = NativeMemory.InvokeWithCC<int>("c", fnList, (int)ctx, (nint)0, buf, lenPtr);
+#else
             int rcRead = NativeMemory.InvokeWithCC<int>("c", fnList, ctx, (nint)0, buf, lenPtr);
+#endif
             if (rcRead == 0) {
                 int pos = 0;
                 while (pos < bufLen) {
@@ -67,7 +80,11 @@ public class PlatformSmartCardTransport : ISmartCardTransport {
             NativeMemory.Free(buf);
         }
         NativeMemory.Free(lenPtr);
+#if MACOS
+        if (fnRel != (nint)0) { NativeMemory.InvokeWithCC<int>("c", fnRel, (int)ctx); }
+#else
         if (fnRel != (nint)0) { NativeMemory.InvokeWithCC<int>("c", fnRel, ctx); }
+#endif
 #endif
         return readers;
     }
@@ -86,20 +103,29 @@ public class PlatformSmartCardTransport : ISmartCardTransport {
             if (fnEst == (nint)0 || fnConn == (nint)0) { return false; }
 
             nint ctxOut = NativeMemory.Alloc(8);
-            Marshal.WriteIntPtr(ctxOut, (nint)0);
+            NativeMemory.Fill(ctxOut, 0, 8);
             int rc = NativeMemory.InvokeWithCC<int>("c", fnEst, 2, (nint)0, (nint)0, ctxOut);
+#if MACOS
+            nint ctx = (nint)Marshal.ReadInt32(ctxOut);
+#else
             nint ctx = Marshal.ReadIntPtr(ctxOut);
+#endif
             NativeMemory.Free(ctxOut);
             if (rc != 0 || ctx == (nint)0) { return false; }
 
             nint namePtr = Marshal.StringToHGlobalUtf8(readerName);
             nint cardOut = NativeMemory.Alloc(8);
             nint protoOut = NativeMemory.Alloc(4);
-            Marshal.WriteIntPtr(cardOut, (nint)0);
+            NativeMemory.Fill(cardOut, 0, 8);
             Marshal.WriteInt32(protoOut, 0);
             // SCARD_SHARE_SHARED = 2, SCARD_PROTOCOL_T0 | T1 = 3
+#if MACOS
+            int crc = NativeMemory.InvokeWithCC<int>("c", fnConn, (int)ctx, namePtr, 2, 3, cardOut, protoOut);
+            nint card = (nint)Marshal.ReadInt32(cardOut);
+#else
             int crc = NativeMemory.InvokeWithCC<int>("c", fnConn, ctx, namePtr, 2, 3, cardOut, protoOut);
             nint card = Marshal.ReadIntPtr(cardOut);
+#endif
             int proto = Marshal.ReadInt32(protoOut);
             NativeMemory.Free(protoOut);
             NativeMemory.Free(cardOut);
@@ -107,7 +133,11 @@ public class PlatformSmartCardTransport : ISmartCardTransport {
 
             if (crc != 0 || card == (nint)0) {
                 nint fnRel = Interop.Symbol(lib, "SCardReleaseContext");
+#if MACOS
+                if (fnRel != (nint)0) { NativeMemory.InvokeWithCC<int>("c", fnRel, (int)ctx); }
+#else
                 if (fnRel != (nint)0) { NativeMemory.InvokeWithCC<int>("c", fnRel, ctx); }
+#endif
                 return false;
             }
             this.hContext = ctx;
@@ -150,12 +180,20 @@ public class PlatformSmartCardTransport : ISmartCardTransport {
             NativeMemory.Copy(sendBuf, (nint)apduCommand, apduCommand.Length);
             nint recvBuf = NativeMemory.Alloc(512);
             nint recvLenPtr = NativeMemory.Alloc(8);
+            NativeMemory.Fill(recvLenPtr, 0, 8);
             Marshal.WriteInt32(recvLenPtr, 512);
 
+#if MACOS
+            int rc = NativeMemory.InvokeWithCC<int>(
+                "c", fnTx,
+                (int)this.hCard, sendPci, sendBuf, apduCommand.Length,
+                (nint)0, recvBuf, recvLenPtr);
+#else
             int rc = NativeMemory.InvokeWithCC<int>(
                 "c", fnTx,
                 this.hCard, sendPci, sendBuf, apduCommand.Length,
                 (nint)0, recvBuf, recvLenPtr);
+#endif
             int got = rc == 0 ? Marshal.ReadInt32(recvLenPtr) : 0;
             byte[] resp = new byte[got > 0 ? got : 0];
             if (got > 0) { NativeMemory.Copy((nint)resp, recvBuf, got); }
@@ -179,10 +217,18 @@ public class PlatformSmartCardTransport : ISmartCardTransport {
             nint fnDisc = Interop.Symbol(lib, "SCardDisconnect");
             nint fnRel = Interop.Symbol(lib, "SCardReleaseContext");
             if (fnDisc != (nint)0 && this.hCard != (nint)0) {
+#if MACOS
+                NativeMemory.InvokeWithCC<int>("c", fnDisc, (int)this.hCard, 0);
+#else
                 NativeMemory.InvokeWithCC<int>("c", fnDisc, this.hCard, 0);
+#endif
             }
             if (fnRel != (nint)0 && this.hContext != (nint)0) {
+#if MACOS
+                NativeMemory.InvokeWithCC<int>("c", fnRel, (int)this.hContext);
+#else
                 NativeMemory.InvokeWithCC<int>("c", fnRel, this.hContext);
+#endif
             }
         }
 #endif
