@@ -18,7 +18,6 @@ class Program {
         // 1. NdefMessage 32-bit 负数/超大长度溢出防护与编码上限
         bool ndefNegRejected = false;
         try {
-            // MB|ME (0xC1), typeLen=1, 32-bit payloadLen=0xFFFFFFFF (-1 in signed int)
             byte[] badNdef = new byte[] { 0xC1, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0x54 };
             NdefMessage.Decode(badNdef);
         } catch (NfcException) {
@@ -26,7 +25,6 @@ class Program {
         }
         bool ndefHugeRejected = false;
         try {
-            // MB|ME (0xC1), typeLen=1, 32-bit payloadLen=0x7FFFFFFF (overflows pos+len)
             byte[] hugeNdef = new byte[] { 0xC1, 0x01, 0x7F, 0xFF, 0xFF, 0xFF, 0x54 };
             NdefMessage.Decode(hugeNdef);
         } catch (NfcException) {
@@ -44,11 +42,11 @@ class Program {
 
         // 2. MidiFile 畸形 MTrk 长度溢出与 SysEx 安全跳过
         byte[] midiOverflow = new byte[] {
-            77, 84, 104, 100, 0, 0, 0, 6, 0, 0, 0, 1, 1, 224, // MThd
-            77, 84, 114, 107, 0x7F, 0xFF, 0xFF, 0xF0,         // MTrk with huge trkLen
-            0x00, 0xF0, 0x03, 0x7E, 0x7F, 0x09,               // SysEx (3 bytes)
-            0x00, 0x90, 0x3C, 0x64,                           // NoteOn C4 vel=100
-            0x00, 0xFF, 0x2F, 0x00                            // End of Track
+            77, 84, 104, 100, 0, 0, 0, 6, 0, 0, 0, 1, 1, 224,
+            77, 84, 114, 107, 0x7F, 0xFF, 0xFF, 0xF0,
+            0x00, 0xF0, 0x03, 0x7E, 0x7F, 0x09,
+            0x00, 0x90, 0x3C, 0x64,
+            0x00, 0xFF, 0x2F, 0x00
         };
         MidiFile mf = MidiFile.Decode(midiOverflow);
         bool midiOk = mf != null && mf.Events.Count == 1;
@@ -58,7 +56,6 @@ class Program {
         VideoFrame hugeVf = new VideoFrame(40000, 40000, PixelFormat.Bgra8, new byte[16]);
         VideoFrame rgba = hugeVf.ToRgba8();
         bool vfOk = rgba.Width == 0 && rgba.Height == 0 && rgba.Data.Length == 0;
-        // 44100 Hz, 16-bit mono, 60 seconds = 2,646,000 frames -> 5,292,000 bytes (old 32-bit FrameCount*1000 overflowed)
         AudioBuffer longAudio = new AudioBuffer(44100, 1, 16, new byte[5292000]);
         bool audioOk = longAudio.DurationMs == 60000;
         Console.WriteLine("capture_guards=" + (vfOk && audioOk ? "ok" : "fail"));
@@ -70,18 +67,18 @@ class Program {
         CanFrame slcanExtGood = SlcanCodec.Decode("T1FFFFFFF1AA\r");
         Console.WriteLine("slcan_guards=" + (slcanStdBad && slcanExtBad && slcanGood != null && slcanExtGood != null ? "ok" : "fail"));
 
-        // 5. PlatformSpeechBackend & PlatformOcrEngine 参数注入防护
-        bool speechOk = PlatformSpeechBackend.IsSafeVoiceName("Ting-Ting")
-            && !PlatformSpeechBackend.IsSafeVoiceName("-vEvil")
-            && !PlatformSpeechBackend.IsSafeVoiceName("bad\nvoice")
-            && PlatformSpeechBackend.IsSafeOutputPath("/tmp/out.aiff")
-            && !PlatformSpeechBackend.IsSafeOutputPath("-o/etc/passwd")
-            && !PlatformSpeechBackend.IsSafeOutputPath("/tmp/a\nb.wav");
-        bool ocrOk = PlatformOcrEngine.IsSafeLanguageCode("eng+chi_sim")
-            && !PlatformOcrEngine.IsSafeLanguageCode("--oem")
-            && !PlatformOcrEngine.IsSafeLanguageCode("eng;rm -rf /")
-            && PlatformOcrEngine.IsSafeImagePath("/tmp/page.png")
-            && !PlatformOcrEngine.IsSafeImagePath("-v");
+        // 5. SpeechSynthesizer & OcrClient 参数注入防护
+        bool speechOk = SpeechSynthesizer.IsSafeVoiceName("Ting-Ting")
+            && !SpeechSynthesizer.IsSafeVoiceName("-vEvil")
+            && !SpeechSynthesizer.IsSafeVoiceName("bad\nvoice")
+            && SpeechSynthesizer.IsSafeOutputPath("/tmp/out.aiff")
+            && !SpeechSynthesizer.IsSafeOutputPath("-o/etc/passwd")
+            && !SpeechSynthesizer.IsSafeOutputPath("/tmp/a\nb.wav");
+        bool ocrOk = OcrClient.IsSafeLanguageCode("eng+chi_sim")
+            && !OcrClient.IsSafeLanguageCode("--oem")
+            && !OcrClient.IsSafeLanguageCode("eng;rm -rf /")
+            && OcrClient.IsSafeImagePath("/tmp/page.png")
+            && !OcrClient.IsSafeImagePath("-v");
         Console.WriteLine("cli_guards=" + (speechOk && ocrOk ? "ok" : "fail"));
 
         // 6. BleAdvertisingData 超过 127 个 16-bit UUID 不发生单字节长度回绕
@@ -93,11 +90,12 @@ class Program {
         BleAdvertisement parsedAdv = BleAdvertisement.ParseAdStructures(adBytes);
         Console.WriteLine("ble_uuid_cap=" + parsedAdv.ServiceUuids.Count.ToString());
 
-        // 7. PlatformGpioController 缓冲区上限与 PWM NaN 守卫
-        PlatformGpioController gpio = new PlatformGpioController();
+        // 7. GpioController 缓冲区上限与 PWM NaN 守卫
+        GpioController gpio = new GpioController();
         byte[] bigI2c = gpio.I2cRead(0, 0x20, 1000000);
         double nanVal = 0.0 / 0.0;
         bool pwmNanRejected = !gpio.PwmConfigure(0, 0, 1000, nanVal);
+        gpio.Dispose();
         Console.WriteLine("gpio_guards=" + (bigI2c.Length == 0 && pwmNanRejected ? "ok" : "fail"));
     }
 }

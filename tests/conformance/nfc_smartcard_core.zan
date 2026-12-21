@@ -4,7 +4,6 @@ using System.Text;
 using Zan.Nfc;
 using Zan.Nfc.Ndef;
 using Zan.Nfc.SmartCard;
-using Zan.Nfc.Testing;
 
 public class Program {
     public static int Main() {
@@ -18,9 +17,8 @@ public class Program {
         Console.WriteLine("ndef=" + decoded.Records.Count.ToString() + "|" + decoded.Records[0].ParseText() + "|" + decoded.Records[1].ParseUri() + "|" + decoded.Records[2].TypeString());
 
         // 2. PC/SC 虚拟读卡器 APDU 通信（GET UID + SELECT AID）
-        MockSmartCardTransport mock = new MockSmartCardTransport();
-        List<string> readers = SmartCardReader.ListReaders(mock);
-        SmartCardReader reader = new SmartCardReader(mock);
+        SmartCardReader reader = SmartCardReader.CreateSimulated();
+        List<string> readers = reader.ListAvailableReaders();
         bool conn = reader.Connect(readers[0]);
         string uid = reader.ReadUidHex();
 
@@ -31,9 +29,10 @@ public class Program {
         reader.Dispose();
         Console.WriteLine("scard=" + (conn ? "1" : "0") + "|" + uid + "|" + (sel.IsSuccess ? "1" : "0") + "|" + sel.DataHex() + "|" + (reader.IsConnected ? "1" : "0"));
 
-        // 3. 原生平台 PC/SC 传输探测
-        PlatformSmartCardTransport native = new PlatformSmartCardTransport();
-        Console.WriteLine("native=" + (native.TransportName().Length > 0 ? "1" : "0"));
+        // 3. 原生平台 PC/SC 门面探测
+        SmartCardReader native = new SmartCardReader();
+        Console.WriteLine("native=" + (native.TransportName.Length > 0 ? "1" : "0"));
+        native.Dispose();
         return 0;
     }
 }

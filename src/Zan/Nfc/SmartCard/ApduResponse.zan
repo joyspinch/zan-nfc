@@ -28,14 +28,17 @@ public class ApduResponse {
     }
 
     public string DataHex() {
-        string digits = "0123456789ABCDEF";
-        StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < this.Data.Length; i = i + 1) {
+        int n = this.Data != null ? this.Data.Length : 0;
+        if (n == 0) { return ""; }
+        byte[] buf = new byte[n * 2];
+        for (int i = 0; i < n; i = i + 1) {
             int b = this.Data[i] & 255;
-            sb.Append(digits.Substring((b >> 4) & 15, 1));
-            sb.Append(digits.Substring(b & 15, 1));
+            int hi = (b >> 4) & 15;
+            int lo = b & 15;
+            buf[i * 2] = (byte)(hi < 10 ? 48 + hi : 55 + hi);
+            buf[i * 2 + 1] = (byte)(lo < 10 ? 48 + lo : 55 + lo);
         }
-        return sb.ToString();
+        return Encoding.UTF8.GetString(buf);
     }
 
     public static ApduResponse Parse(byte[] raw) {
