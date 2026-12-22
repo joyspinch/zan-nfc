@@ -107,53 +107,66 @@ public class SmartCardReader : IDisposable {
         if (fnEst == (nint)0 || fnList == (nint)0) { return readers; }
 
         nint ctxOut = NativeMemory.Alloc(8);
-        NativeMemory.Fill(ctxOut, 0, 8);
-        int rc = NativeMemory.InvokeWithCC<int>("c", fnEst, 2, (nint)0, (nint)0, ctxOut);
+        if (ctxOut == (nint)0) { return readers; }
+        int rc = -1;
+        nint ctx = (nint)0;
+        try {
+            NativeMemory.Fill(ctxOut, 0, 8);
+            rc = NativeMemory.InvokeWithCC<int>("c", fnEst, 2, (nint)0, (nint)0, ctxOut);
 #if MACOS
-        nint ctx = (nint)Marshal.ReadInt32(ctxOut);
+            ctx = (nint)Marshal.ReadInt32(ctxOut);
 #else
-        nint ctx = Marshal.ReadIntPtr(ctxOut);
+            ctx = Marshal.ReadIntPtr(ctxOut);
 #endif
-        NativeMemory.Free(ctxOut);
+        } finally {
+            NativeMemory.Free(ctxOut);
+        }
         if (rc != 0 || ctx == (nint)0) { return readers; }
 
-        nint lenPtr = NativeMemory.Alloc(8);
-        NativeMemory.Fill(lenPtr, 0, 8);
+        nint lenPtr = (nint)0;
+        nint buf = (nint)0;
+        try {
+            lenPtr = NativeMemory.Alloc(8);
+            if (lenPtr == (nint)0) { return readers; }
+            NativeMemory.Fill(lenPtr, 0, 8);
 #if MACOS
-        int rcLen = NativeMemory.InvokeWithCC<int>("c", fnList, (int)ctx, (nint)0, (nint)0, lenPtr);
+            int rcLen = NativeMemory.InvokeWithCC<int>("c", fnList, (int)ctx, (nint)0, (nint)0, lenPtr);
 #else
-        int rcLen = NativeMemory.InvokeWithCC<int>("c", fnList, ctx, (nint)0, (nint)0, lenPtr);
+            int rcLen = NativeMemory.InvokeWithCC<int>("c", fnList, ctx, (nint)0, (nint)0, lenPtr);
 #endif
-        int bufLen = Marshal.ReadInt32(lenPtr);
-        if (rcLen == 0 && bufLen > 1 && bufLen < 65536) {
-            nint buf = NativeMemory.Alloc(bufLen);
-            NativeMemory.Fill(buf, 0, bufLen);
+            int bufLen = Marshal.ReadInt32(lenPtr);
+            if (rcLen == 0 && bufLen > 1 && bufLen < 65536) {
+                buf = NativeMemory.Alloc(bufLen);
+                if (buf == (nint)0) { return readers; }
+                NativeMemory.Fill(buf, 0, bufLen);
 #if MACOS
-            int rcRead = NativeMemory.InvokeWithCC<int>("c", fnList, (int)ctx, (nint)0, buf, lenPtr);
+                int rcRead = NativeMemory.InvokeWithCC<int>("c", fnList, (int)ctx, (nint)0, buf, lenPtr);
 #else
-            int rcRead = NativeMemory.InvokeWithCC<int>("c", fnList, ctx, (nint)0, buf, lenPtr);
+                int rcRead = NativeMemory.InvokeWithCC<int>("c", fnList, ctx, (nint)0, buf, lenPtr);
 #endif
-            if (rcRead == 0) {
-                int pos = 0;
-                while (pos < bufLen) {
-                    if ((Marshal.ReadByte(buf + pos) & 255) == 0) { break; }
-                    string? name = Marshal.PtrToStringUtf8(buf + pos);
-                    if (name != null && name.Length > 0) {
-                        readers.Add(name);
-                        pos = pos + name.Length + 1;
-                    } else {
-                        break;
+                if (rcRead == 0) {
+                    int pos = 0;
+                    while (pos < bufLen) {
+                        if ((Marshal.ReadByte(buf + pos) & 255) == 0) { break; }
+                        string? name = Marshal.PtrToStringUtf8(buf + pos);
+                        if (name != null && name.Length > 0) {
+                            readers.Add(name);
+                            pos = pos + name.Length + 1;
+                        } else {
+                            break;
+                        }
                     }
                 }
             }
-            NativeMemory.Free(buf);
-        }
-        NativeMemory.Free(lenPtr);
+        } finally {
+            if (buf != (nint)0) { NativeMemory.Free(buf); }
+            if (lenPtr != (nint)0) { NativeMemory.Free(lenPtr); }
 #if MACOS
-        if (fnRel != (nint)0) { NativeMemory.InvokeWithCC<int>("c", fnRel, (int)ctx); }
+            if (fnRel != (nint)0) { NativeMemory.InvokeWithCC<int>("c", fnRel, (int)ctx); }
 #else
-        if (fnRel != (nint)0) { NativeMemory.InvokeWithCC<int>("c", fnRel, ctx); }
+            if (fnRel != (nint)0) { NativeMemory.InvokeWithCC<int>("c", fnRel, ctx); }
 #endif
+        }
 #endif
         return readers;
     }
@@ -180,48 +193,62 @@ public class SmartCardReader : IDisposable {
             if (fnEst == (nint)0 || fnConn == (nint)0) { return false; }
 
             nint ctxOut = NativeMemory.Alloc(8);
-            NativeMemory.Fill(ctxOut, 0, 8);
-            int rc = NativeMemory.InvokeWithCC<int>("c", fnEst, 2, (nint)0, (nint)0, ctxOut);
+            if (ctxOut == (nint)0) { return false; }
+            int rc = -1;
+            nint ctx = (nint)0;
+            try {
+                NativeMemory.Fill(ctxOut, 0, 8);
+                rc = NativeMemory.InvokeWithCC<int>("c", fnEst, 2, (nint)0, (nint)0, ctxOut);
 #if MACOS
-            nint ctx = (nint)Marshal.ReadInt32(ctxOut);
+                ctx = (nint)Marshal.ReadInt32(ctxOut);
 #else
-            nint ctx = Marshal.ReadIntPtr(ctxOut);
+                ctx = Marshal.ReadIntPtr(ctxOut);
 #endif
-            NativeMemory.Free(ctxOut);
+            } finally {
+                NativeMemory.Free(ctxOut);
+            }
             if (rc != 0 || ctx == (nint)0) { return false; }
 
-            nint namePtr = Marshal.StringToHGlobalUtf8(readerName);
-            nint cardOut = NativeMemory.Alloc(8);
-            nint protoOut = NativeMemory.Alloc(4);
-            NativeMemory.Fill(cardOut, 0, 8);
-            Marshal.WriteInt32(protoOut, 0);
+            nint namePtr = (nint)0;
+            nint cardOut = (nint)0;
+            nint protoOut = (nint)0;
+            bool adopted = false;
+            try {
+                namePtr = Marshal.StringToHGlobalUtf8(readerName);
+                cardOut = NativeMemory.Alloc(8);
+                protoOut = NativeMemory.Alloc(4);
+                if (namePtr == (nint)0 || cardOut == (nint)0 || protoOut == (nint)0) { return false; }
+                NativeMemory.Fill(cardOut, 0, 8);
+                Marshal.WriteInt32(protoOut, 0);
 #if MACOS
-            int crc = NativeMemory.InvokeWithCC<int>("c", fnConn, (int)ctx, namePtr, 2, 3, cardOut, protoOut);
-            nint card = (nint)Marshal.ReadInt32(cardOut);
+                int crc = NativeMemory.InvokeWithCC<int>("c", fnConn, (int)ctx, namePtr, 2, 3, cardOut, protoOut);
+                nint card = (nint)Marshal.ReadInt32(cardOut);
 #else
-            int crc = NativeMemory.InvokeWithCC<int>("c", fnConn, ctx, namePtr, 2, 3, cardOut, protoOut);
-            nint card = Marshal.ReadIntPtr(cardOut);
+                int crc = NativeMemory.InvokeWithCC<int>("c", fnConn, ctx, namePtr, 2, 3, cardOut, protoOut);
+                nint card = Marshal.ReadIntPtr(cardOut);
 #endif
-            int proto = Marshal.ReadInt32(protoOut);
-            NativeMemory.Free(protoOut);
-            NativeMemory.Free(cardOut);
-            Marshal.FreeHGlobal(namePtr);
-
-            if (crc != 0 || card == (nint)0) {
-                nint fnRel = Interop.Symbol(lib, "SCardReleaseContext");
+                int proto = Marshal.ReadInt32(protoOut);
+                if (crc != 0 || card == (nint)0) { return false; }
+                this.hContext = ctx;
+                this.hCard = card;
+                this.activeProtocol = proto != 0 ? proto : 1;
+                this.connected = true;
+                this.readerName = readerName;
+                adopted = true;
+                return true;
+            } finally {
+                if (protoOut != (nint)0) { NativeMemory.Free(protoOut); }
+                if (cardOut != (nint)0) { NativeMemory.Free(cardOut); }
+                if (namePtr != (nint)0) { Marshal.FreeHGlobal(namePtr); }
+                if (!adopted) {
+                    nint fnRel = Interop.Symbol(lib, "SCardReleaseContext");
 #if MACOS
-                if (fnRel != (nint)0) { NativeMemory.InvokeWithCC<int>("c", fnRel, (int)ctx); }
+                    if (fnRel != (nint)0) { NativeMemory.InvokeWithCC<int>("c", fnRel, (int)ctx); }
 #else
-                if (fnRel != (nint)0) { NativeMemory.InvokeWithCC<int>("c", fnRel, ctx); }
+                    if (fnRel != (nint)0) { NativeMemory.InvokeWithCC<int>("c", fnRel, ctx); }
 #endif
-                return false;
+                }
             }
-            this.hContext = ctx;
-            this.hCard = card;
-            this.activeProtocol = proto != 0 ? proto : 1;
-            this.connected = true;
-            this.readerName = readerName;
-            return true;
 #else
             return false;
 #endif
@@ -284,36 +311,41 @@ public class SmartCardReader : IDisposable {
             if (fnTx == (nint)0) { return new byte[0]; }
 
             nint sendPci = NativeMemory.Alloc(8);
-            Marshal.WriteInt32(sendPci, this.activeProtocol);
-            Marshal.WriteInt32(sendPci + 4, 8);
-
             nint sendBuf = NativeMemory.Alloc(apduCommand.Length);
-            NativeMemory.Copy(sendBuf, (nint)apduCommand, apduCommand.Length);
             nint recvBuf = NativeMemory.Alloc(512);
             nint recvLenPtr = NativeMemory.Alloc(8);
-            NativeMemory.Fill(recvLenPtr, 0, 8);
-            Marshal.WriteInt32(recvLenPtr, 512);
+            try {
+                if (sendPci == (nint)0 || sendBuf == (nint)0 || recvBuf == (nint)0 || recvLenPtr == (nint)0) {
+                    return new byte[0];
+                }
+                Marshal.WriteInt32(sendPci, this.activeProtocol);
+                Marshal.WriteInt32(sendPci + 4, 8);
+                NativeMemory.Copy(sendBuf, (nint)apduCommand, apduCommand.Length);
+                NativeMemory.Fill(recvLenPtr, 0, 8);
+                Marshal.WriteInt32(recvLenPtr, 512);
 
 #if MACOS
-            int rc = NativeMemory.InvokeWithCC<int>(
-                "c", fnTx,
-                (int)this.hCard, sendPci, sendBuf, apduCommand.Length,
-                (nint)0, recvBuf, recvLenPtr);
+                int rc = NativeMemory.InvokeWithCC<int>(
+                    "c", fnTx,
+                    (int)this.hCard, sendPci, sendBuf, apduCommand.Length,
+                    (nint)0, recvBuf, recvLenPtr);
 #else
-            int rc = NativeMemory.InvokeWithCC<int>(
-                "c", fnTx,
-                this.hCard, sendPci, sendBuf, apduCommand.Length,
-                (nint)0, recvBuf, recvLenPtr);
+                int rc = NativeMemory.InvokeWithCC<int>(
+                    "c", fnTx,
+                    this.hCard, sendPci, sendBuf, apduCommand.Length,
+                    (nint)0, recvBuf, recvLenPtr);
 #endif
-            int got = rc == 0 ? Marshal.ReadInt32(recvLenPtr) : 0;
-            byte[] resp = new byte[got > 0 ? got : 0];
-            if (got > 0) { NativeMemory.Copy((nint)resp, recvBuf, got); }
-
-            NativeMemory.Free(recvLenPtr);
-            NativeMemory.Free(recvBuf);
-            NativeMemory.Free(sendBuf);
-            NativeMemory.Free(sendPci);
-            return resp;
+                int got = rc == 0 ? Marshal.ReadInt32(recvLenPtr) : 0;
+                if (got > 512) { got = 512; }
+                byte[] resp = new byte[got > 0 ? got : 0];
+                if (got > 0) { NativeMemory.Copy((nint)resp, recvBuf, got); }
+                return resp;
+            } finally {
+                if (recvLenPtr != (nint)0) { NativeMemory.Free(recvLenPtr); }
+                if (recvBuf != (nint)0) { NativeMemory.Free(recvBuf); }
+                if (sendBuf != (nint)0) { NativeMemory.Free(sendBuf); }
+                if (sendPci != (nint)0) { NativeMemory.Free(sendPci); }
+            }
 #else
             return new byte[0];
 #endif
