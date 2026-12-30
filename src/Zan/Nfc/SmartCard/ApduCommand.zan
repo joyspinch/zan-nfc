@@ -11,7 +11,7 @@ public class ApduCommand {
     public byte[] Data;
     public int Le; // -1 表示不携带 Le
 
-    public ApduCommand(byte cla, byte ins, byte p1, byte p2, byte[] data = null, int le = -1) {
+    public ApduCommand(byte cla, byte ins, byte p1, byte p2, byte[]? data = null, int le = -1) {
         this.Cla = cla;
         this.Ins = ins;
         this.P1 = p1;

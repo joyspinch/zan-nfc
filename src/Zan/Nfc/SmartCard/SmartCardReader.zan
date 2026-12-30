@@ -31,8 +31,8 @@ public class SmartCardReader : IDisposable {
     private int activeProtocol = 1; // SCARD_PROTOCOL_T0 = 1, T1 = 2
 
     // 离线仿真状态
-    private List<string> simReaders;
-    private byte[] simCardUid;
+    private List<string> simReaders = new List<string>();
+    private byte[] simCardUid = new byte[0];
 
     public SmartCardReader() {
         this.simulated = false;
