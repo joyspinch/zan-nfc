@@ -1,0 +1,357 @@
+using System;
+using System.Collections.Generic;
+using System.Text;
+using Zan.Nfc.SmartCard;
+
+namespace Zan.Nfc;
+
+// 跨平台移动端 NFC 读写器（MobileNfcReader）：
+//   - Android: JNI 桥接 dev.zan.app.ZanNfc（NfcAdapter.enableReaderMode NDEF 读写与 IsoDep APDU 透传）；
+//   - iOS: CoreNFC.framework（NFCNDEFReaderSession.readingAvailable 硬件可用性检测）；
+//   - HarmonyOS: 壳工程 @kit.ConnectivityKit nfcController / tag 回调桥接；
+//   - 桌面端: 自动回退探测 PC/SC 非接读卡器状态。
+public class MobileNfcReader {
+#if ANDROID
+    private static readonly object jniLock = new object();
+    private static bool jniBound = false;
+    private static nint jvm = (nint)0;
+    private static nint activity = (nint)0;
+    private static nint nfcCls = (nint)0;
+    private static nint scratch = (nint)0;
+    private static nint mAvail = (nint)0;
+    private static nint mEnabled = (nint)0;
+    private static nint mReadTag = (nint)0;
+    private static nint mWriteText = (nint)0;
+    private static nint mApdu = (nint)0;
+
+    private static nint JniFn(nint env, int idx) {
+        nint vt = Marshal.ReadIntPtr(env, 0);
+        return Marshal.ReadIntPtr(vt, idx * 8);
+    }
+
+    private static void JniClearEx(nint env) {
+        if (NativeMemory.InvokeWithCC<nint>("c", MobileNfcReader.JniFn(env, 15), env) != (nint)0) {
+            NativeMemory.InvokeWithCC<int>("c", MobileNfcReader.JniFn(env, 17), env);
+        }
+    }
+
+    private static nint GetEnv() {
+        if (MobileNfcReader.jvm == (nint)0) { return (nint)0; }
+        if (MobileNfcReader.scratch == (nint)0) { MobileNfcReader.scratch = NativeMemory.Alloc(96); }
+        if (MobileNfcReader.scratch == (nint)0) { return (nint)0; }
+        nint vt = Marshal.ReadIntPtr(MobileNfcReader.jvm, 0);
+        nint fnGetEnv = Marshal.ReadIntPtr(vt, 48);
+        Marshal.WriteIntPtr(MobileNfcReader.scratch, 0, (nint)0);
+        int rc = NativeMemory.InvokeWithCC<int>("c", fnGetEnv, MobileNfcReader.jvm, MobileNfcReader.scratch, 65542);
+        if (rc == 0) { return Marshal.ReadIntPtr(MobileNfcReader.scratch, 0); }
+        if (rc == -2) {
+            nint fnAttach = Marshal.ReadIntPtr(vt, 32);
+            Marshal.WriteIntPtr(MobileNfcReader.scratch, 0, (nint)0);
+            if (NativeMemory.InvokeWithCC<int>("c", fnAttach, MobileNfcReader.jvm, MobileNfcReader.scratch, (nint)0) == 0) {
+                return Marshal.ReadIntPtr(MobileNfcReader.scratch, 0);
+            }
+        }
+        return (nint)0;
+    }
+
+    private static nint GetStaticMid(nint env, nint cls, string name, string sig) {
+        nint pN = Marshal.StringToHGlobalUtf8(name);
+        nint pS = Marshal.StringToHGlobalUtf8(sig);
+        nint mid = NativeMemory.InvokeWithCC<nint>("c", MobileNfcReader.JniFn(env, 113), env, cls, pN, pS);
+        Marshal.FreeHGlobal(pN); Marshal.FreeHGlobal(pS);
+        MobileNfcReader.JniClearEx(env);
+        return mid;
+    }
+
+    private static nint MakeJString(nint env, string s) {
+        nint p = Marshal.StringToHGlobalUtf8(s != null ? s : "");
+        if (p == (nint)0) { return (nint)0; }
+        try { return NativeMemory.InvokeWithCC<nint>("c", MobileNfcReader.JniFn(env, 167), env, p); }
+        finally { Marshal.FreeHGlobal(p); }
+    }
+
+    private static string ReadJString(nint env, nint jstr) {
+        if (env == (nint)0 || jstr == (nint)0) { return ""; }
+        nint utf = NativeMemory.InvokeWithCC<nint>("c", MobileNfcReader.JniFn(env, 169), env, jstr, (nint)0);
+        if (utf == (nint)0) { return ""; }
+        try {
+            string? s = Marshal.PtrToStringUtf8(utf);
+            return s != null ? s : "";
+        } finally {
+            NativeMemory.InvokeWithCC<int>("c", MobileNfcReader.JniFn(env, 170), env, jstr, utf);
+        }
+    }
+
+    private static bool EnsureAndroidNfcLoaded() {
+        lock (MobileNfcReader.jniLock) {
+            if (MobileNfcReader.jniBound) { return MobileNfcReader.nfcCls != (nint)0; }
+            MobileNfcReader.jniBound = true;
+            nint selfLib = Interop.Load("libmain.so");
+            if (selfLib == (nint)0) { return false; }
+            nint fnCurApp = Interop.Symbol(selfLib, "zan_android_current_app");
+            if (fnCurApp == (nint)0) { return false; }
+            nint app = NativeMemory.InvokeWithCC<nint>("c", fnCurApp);
+            if (app == (nint)0) { return false; }
+            nint act = Marshal.ReadIntPtr(app, 24);
+            if (act == (nint)0) { return false; }
+            MobileNfcReader.jvm = Marshal.ReadIntPtr(act, 8);
+            MobileNfcReader.activity = Marshal.ReadIntPtr(act, 24);
+            if (MobileNfcReader.jvm == (nint)0 || MobileNfcReader.activity == (nint)0) { return false; }
+
+            nint env = MobileNfcReader.GetEnv();
+            if (env == (nint)0) { return false; }
+            if (NativeMemory.InvokeWithCC<int>("c", MobileNfcReader.JniFn(env, 19), env, 24) != 0) { return false; }
+            try {
+                nint actCls = NativeMemory.InvokeWithCC<nint>("c", MobileNfcReader.JniFn(env, 31), env, MobileNfcReader.activity);
+                if (actCls == (nint)0) { return false; }
+                nint pGetCl = Marshal.StringToHGlobalUtf8("getClassLoader");
+                nint pGetClSig = Marshal.StringToHGlobalUtf8("()Ljava/lang/ClassLoader;");
+                nint mGetCl = NativeMemory.InvokeWithCC<nint>("c", MobileNfcReader.JniFn(env, 33), env, actCls, pGetCl, pGetClSig);
+                Marshal.FreeHGlobal(pGetCl); Marshal.FreeHGlobal(pGetClSig);
+                MobileNfcReader.JniClearEx(env);
+                if (mGetCl == (nint)0) { return false; }
+
+                nint loader = NativeMemory.InvokeWithCC<nint>("c", MobileNfcReader.JniFn(env, 36), env, MobileNfcReader.activity, mGetCl, MobileNfcReader.scratch);
+                MobileNfcReader.JniClearEx(env);
+                if (loader == (nint)0) { return false; }
+
+                nint loaderCls = NativeMemory.InvokeWithCC<nint>("c", MobileNfcReader.JniFn(env, 31), env, loader);
+                nint pLoad = Marshal.StringToHGlobalUtf8("loadClass");
+                nint pLoadSig = Marshal.StringToHGlobalUtf8("(Ljava/lang/String;)Ljava/lang/Class;");
+                nint mLoad = NativeMemory.InvokeWithCC<nint>("c", MobileNfcReader.JniFn(env, 33), env, loaderCls, pLoad, pLoadSig);
+                Marshal.FreeHGlobal(pLoad); Marshal.FreeHGlobal(pLoadSig);
+                MobileNfcReader.JniClearEx(env);
+                if (mLoad == (nint)0) { return false; }
+
+                nint jClsName = MobileNfcReader.MakeJString(env, "dev.zan.app.ZanNfc");
+                if (jClsName == (nint)0) { return false; }
+                Marshal.WriteIntPtr(MobileNfcReader.scratch, 16, jClsName);
+                nint localCls = NativeMemory.InvokeWithCC<nint>("c", MobileNfcReader.JniFn(env, 36), env, loader, mLoad, MobileNfcReader.scratch + (nint)16);
+                MobileNfcReader.JniClearEx(env);
+                if (localCls == (nint)0) { return false; }
+
+                MobileNfcReader.mAvail = MobileNfcReader.GetStaticMid(env, localCls, "isAvailable", "(Landroid/app/Activity;)Z");
+                MobileNfcReader.mEnabled = MobileNfcReader.GetStaticMid(env, localCls, "isEnabled", "(Landroid/app/Activity;)Z");
+                MobileNfcReader.mReadTag = MobileNfcReader.GetStaticMid(env, localCls, "readTag", "(Landroid/app/Activity;I)Ljava/lang/String;");
+                MobileNfcReader.mWriteText = MobileNfcReader.GetStaticMid(env, localCls, "writeNdefText", "(Landroid/app/Activity;Ljava/lang/String;Ljava/lang/String;I)Z");
+                MobileNfcReader.mApdu = MobileNfcReader.GetStaticMid(env, localCls, "transceiveApdu", "(Landroid/app/Activity;Ljava/lang/String;I)Ljava/lang/String;");
+                MobileNfcReader.nfcCls = NativeMemory.InvokeWithCC<nint>("c", MobileNfcReader.JniFn(env, 21), env, localCls);
+                return MobileNfcReader.nfcCls != (nint)0;
+            } finally {
+                NativeMemory.InvokeWithCC<nint>("c", MobileNfcReader.JniFn(env, 20), env, (nint)0);
+            }
+        }
+    }
+#elif OHOS
+    private static Func<bool>? ohosIsEnabled = null;
+    private static Func<int, string>? ohosReadTag = null;
+    private static Func<string, string, int, bool>? ohosWriteText = null;
+    private static Func<string, int, string>? ohosTransceive = null;
+
+    public static void RegisterOhosHooks(
+        Func<bool>? isEnabledCb,
+        Func<int, string>? readTagCb = null,
+        Func<string, string, int, bool>? writeTextCb = null,
+        Func<string, int, string>? transceiveCb = null) {
+        MobileNfcReader.ohosIsEnabled = isEnabledCb;
+        MobileNfcReader.ohosReadTag = readTagCb;
+        MobileNfcReader.ohosWriteText = writeTextCb;
+        MobileNfcReader.ohosTransceive = transceiveCb;
+    }
+#endif
+
+    // 设备是否具备 NFC 硬件。
+    public static bool IsAvailable() {
+#if ANDROID
+        if (!MobileNfcReader.EnsureAndroidNfcLoaded() || MobileNfcReader.mAvail == (nint)0) { return false; }
+        nint env = MobileNfcReader.GetEnv();
+        if (env == (nint)0) { return false; }
+        if (NativeMemory.InvokeWithCC<int>("c", MobileNfcReader.JniFn(env, 19), env, 8) != 0) { return false; }
+        try {
+            Marshal.WriteIntPtr(MobileNfcReader.scratch, 32, MobileNfcReader.activity);
+            int rc = NativeMemory.InvokeWithCC<int>("c", MobileNfcReader.JniFn(env, 119), env, MobileNfcReader.nfcCls, MobileNfcReader.mAvail, MobileNfcReader.scratch + (nint)32);
+            MobileNfcReader.JniClearEx(env);
+            return rc != 0;
+        } finally {
+            NativeMemory.InvokeWithCC<nint>("c", MobileNfcReader.JniFn(env, 20), env, (nint)0);
+        }
+#elif IOS
+        nint objc = Interop.Load("/usr/lib/libobjc.A.dylib");
+        nint cnfc = Interop.Load("/System/Library/Frameworks/CoreNFC.framework/CoreNFC");
+        if (objc == (nint)0 || cnfc == (nint)0) { return false; }
+        nint fnCls = Interop.Symbol(objc, "objc_getClass");
+        nint fnSel = Interop.Symbol(objc, "sel_registerName");
+        nint fnSend = Interop.Symbol(objc, "objc_msgSend");
+        if (fnCls == (nint)0 || fnSel == (nint)0 || fnSend == (nint)0) { return false; }
+        nint pCls = Marshal.StringToHGlobalUtf8("NFCNDEFReaderSession");
+        nint pSel = Marshal.StringToHGlobalUtf8("readingAvailable");
+        try {
+            nint cls = NativeMemory.InvokeWithCC<nint>("c", fnCls, pCls);
+            nint sel = NativeMemory.InvokeWithCC<nint>("c", fnSel, pSel);
+            if (cls == (nint)0 || sel == (nint)0) { return false; }
+            return NativeMemory.InvokeWithCC<int>("c", fnSend, cls, sel) != 0;
+        } finally {
+            Marshal.FreeHGlobal(pSel);
+            Marshal.FreeHGlobal(pCls);
+        }
+#elif OHOS
+        return MobileNfcReader.ohosIsEnabled != null;
+#else
+        return SmartCardReader.ListReaders().Count > 0;
+#endif
+    }
+
+    // 设备 NFC 开关是否已开启。
+    public static bool IsEnabled() {
+#if ANDROID
+        if (!MobileNfcReader.EnsureAndroidNfcLoaded() || MobileNfcReader.mEnabled == (nint)0) { return false; }
+        nint env = MobileNfcReader.GetEnv();
+        if (env == (nint)0) { return false; }
+        if (NativeMemory.InvokeWithCC<int>("c", MobileNfcReader.JniFn(env, 19), env, 8) != 0) { return false; }
+        try {
+            Marshal.WriteIntPtr(MobileNfcReader.scratch, 32, MobileNfcReader.activity);
+            int rc = NativeMemory.InvokeWithCC<int>("c", MobileNfcReader.JniFn(env, 119), env, MobileNfcReader.nfcCls, MobileNfcReader.mEnabled, MobileNfcReader.scratch + (nint)32);
+            MobileNfcReader.JniClearEx(env);
+            return rc != 0;
+        } finally {
+            NativeMemory.InvokeWithCC<nint>("c", MobileNfcReader.JniFn(env, 20), env, (nint)0);
+        }
+#elif IOS
+        return MobileNfcReader.IsAvailable();
+#elif OHOS
+        Func<bool>? cb = MobileNfcReader.ohosIsEnabled;
+        return cb != null && cb();
+#else
+        return SmartCardReader.ListReaders().Count > 0;
+#endif
+    }
+
+    // 阻塞等待贴近 NFC 标签并读取标签元信息（可选返回 NDEF 原始载荷字节）。
+    public static NfcTagInfo? ReadTag(int timeoutMs, out byte[]? ndefPayload) {
+        ndefPayload = null;
+        string raw = "";
+#if ANDROID
+        if (!MobileNfcReader.EnsureAndroidNfcLoaded() || MobileNfcReader.mReadTag == (nint)0) { return null; }
+        nint env = MobileNfcReader.GetEnv();
+        if (env == (nint)0) { return null; }
+        if (NativeMemory.InvokeWithCC<int>("c", MobileNfcReader.JniFn(env, 19), env, 8) != 0) { return null; }
+        try {
+            Marshal.WriteIntPtr(MobileNfcReader.scratch, 32, MobileNfcReader.activity);
+            Marshal.WriteInt32(MobileNfcReader.scratch, 40, timeoutMs);
+            Marshal.WriteInt32(MobileNfcReader.scratch, 44, 0);
+            nint jstr = NativeMemory.InvokeWithCC<nint>("c", MobileNfcReader.JniFn(env, 116), env, MobileNfcReader.nfcCls, MobileNfcReader.mReadTag, MobileNfcReader.scratch + (nint)32);
+            MobileNfcReader.JniClearEx(env);
+            raw = MobileNfcReader.ReadJString(env, jstr);
+        } finally {
+            NativeMemory.InvokeWithCC<nint>("c", MobileNfcReader.JniFn(env, 20), env, (nint)0);
+        }
+#elif OHOS
+        Func<int, string>? cb = MobileNfcReader.ohosReadTag;
+        if (cb != null) { raw = cb(timeoutMs); }
+#endif
+        if (raw.Length == 0) { return null; }
+        List<string> cols = raw.Split("\t");
+        if (cols.Count < 4) { return null; }
+        int cap = 0;
+        int.TryParse(cols[2], out cap);
+        bool writable = cols[3] == "1";
+        if (cols.Count >= 5 && cols[4].Length > 0) {
+            try { ndefPayload = Convert.FromBase64String(cols[4]); } catch (Exception) { ndefPayload = null; }
+        }
+        return new NfcTagInfo(cols[0], cols[1], cap, writable);
+    }
+
+    public static NfcTagInfo? ReadTag(int timeoutMs = 10000) {
+        byte[]? payload = null;
+        return MobileNfcReader.ReadTag(timeoutMs, out payload);
+    }
+
+    // 向贴近的可写 NDEF 标签写入文本记录。
+    public static bool WriteNdefText(string text, string lang = "en", int timeoutMs = 10000) {
+        if (text == null) { return false; }
+#if ANDROID
+        if (!MobileNfcReader.EnsureAndroidNfcLoaded() || MobileNfcReader.mWriteText == (nint)0) { return false; }
+        nint env = MobileNfcReader.GetEnv();
+        if (env == (nint)0) { return false; }
+        if (NativeMemory.InvokeWithCC<int>("c", MobileNfcReader.JniFn(env, 19), env, 8) != 0) { return false; }
+        try {
+            nint jText = MobileNfcReader.MakeJString(env, text);
+            nint jLang = MobileNfcReader.MakeJString(env, lang != null ? lang : "en");
+            Marshal.WriteIntPtr(MobileNfcReader.scratch, 32, MobileNfcReader.activity);
+            Marshal.WriteIntPtr(MobileNfcReader.scratch, 40, jText);
+            Marshal.WriteIntPtr(MobileNfcReader.scratch, 48, jLang);
+            Marshal.WriteInt32(MobileNfcReader.scratch, 56, timeoutMs);
+            Marshal.WriteInt32(MobileNfcReader.scratch, 60, 0);
+            int rc = NativeMemory.InvokeWithCC<int>("c", MobileNfcReader.JniFn(env, 119), env, MobileNfcReader.nfcCls, MobileNfcReader.mWriteText, MobileNfcReader.scratch + (nint)32);
+            MobileNfcReader.JniClearEx(env);
+            return rc != 0;
+        } finally {
+            NativeMemory.InvokeWithCC<nint>("c", MobileNfcReader.JniFn(env, 20), env, (nint)0);
+        }
+#elif OHOS
+        Func<string, string, int, bool>? cb = MobileNfcReader.ohosWriteText;
+        return cb != null && cb(text, lang != null ? lang : "en", timeoutMs);
+#else
+        return false;
+#endif
+    }
+
+    // 向 ISO-DEP (ISO 14443-4) 卡片发送原始 APDU 指令并返回响应字节。
+    public static byte[]? TransceiveApdu(byte[] apduCommand, int timeoutMs = 10000) {
+        if (apduCommand == null || apduCommand.Length < 4) { return null; }
+        string cmdHex = MobileNfcReader.BytesToHex(apduCommand);
+        string respHex = "";
+#if ANDROID
+        if (!MobileNfcReader.EnsureAndroidNfcLoaded() || MobileNfcReader.mApdu == (nint)0) { return null; }
+        nint env = MobileNfcReader.GetEnv();
+        if (env == (nint)0) { return null; }
+        if (NativeMemory.InvokeWithCC<int>("c", MobileNfcReader.JniFn(env, 19), env, 8) != 0) { return null; }
+        try {
+            nint jHex = MobileNfcReader.MakeJString(env, cmdHex);
+            Marshal.WriteIntPtr(MobileNfcReader.scratch, 32, MobileNfcReader.activity);
+            Marshal.WriteIntPtr(MobileNfcReader.scratch, 40, jHex);
+            Marshal.WriteInt32(MobileNfcReader.scratch, 48, timeoutMs);
+            Marshal.WriteInt32(MobileNfcReader.scratch, 52, 0);
+            nint jstr = NativeMemory.InvokeWithCC<nint>("c", MobileNfcReader.JniFn(env, 116), env, MobileNfcReader.nfcCls, MobileNfcReader.mApdu, MobileNfcReader.scratch + (nint)32);
+            MobileNfcReader.JniClearEx(env);
+            respHex = MobileNfcReader.ReadJString(env, jstr);
+        } finally {
+            NativeMemory.InvokeWithCC<nint>("c", MobileNfcReader.JniFn(env, 20), env, (nint)0);
+        }
+#elif OHOS
+        Func<string, int, string>? cb = MobileNfcReader.ohosTransceive;
+        if (cb != null) { respHex = cb(cmdHex, timeoutMs); }
+#endif
+        if (respHex.Length < 4 || (respHex.Length % 2) != 0) { return null; }
+        return MobileNfcReader.HexToBytes(respHex);
+    }
+
+    private static string BytesToHex(byte[] data) {
+        const string digits = "0123456789ABCDEF";
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < data.Length; i = i + 1) {
+            int b = data[i] & 255;
+            sb.Append(digits.Substring((b >> 4) & 15, 1));
+            sb.Append(digits.Substring(b & 15, 1));
+        }
+        return sb.ToString();
+    }
+
+    private static byte[] HexToBytes(string hex) {
+        int n = hex.Length / 2;
+        byte[] outBytes = new byte[n];
+        for (int i = 0; i < n; i = i + 1) {
+            int hi = MobileNfcReader.HexVal(hex[i * 2] & 255);
+            int lo = MobileNfcReader.HexVal(hex[i * 2 + 1] & 255);
+            outBytes[i] = (byte)((hi << 4) | lo);
+        }
+        return outBytes;
+    }
+
+    private static int HexVal(int c) {
+        if (c >= 48 && c <= 57) { return c - 48; }
+        if (c >= 65 && c <= 70) { return c - 55; }
+        if (c >= 97 && c <= 102) { return c - 87; }
+        return 0;
+    }
+}
